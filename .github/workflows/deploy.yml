@@ -1,0 +1,41 @@
+name: Deploy backend
+
+on:
+  push:
+    branches: [master]
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Pull and rebuild
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" bash -s << 'EOF'
+          set -euo pipefail
+          git -C /var/www/MVC_SQL pull --ff-only origin master
+          cd /root
+          docker compose --env-file /var/www/MVC_SQL/.env build example-app
+          docker compose --env-file /var/www/MVC_SQL/.env up -d --no-deps example-app
+          docker exec -u www-data example-app php artisan migrate --force
+          docker exec -u www-data example-app php artisan config:cache
+          docker exec -u www-data example-app php artisan route:cache
+          docker exec my-nginx nginx -t
+          docker exec my-nginx nginx -s reload
+          EOF
